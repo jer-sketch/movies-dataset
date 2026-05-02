@@ -1,53 +1,99 @@
-import altair as alt
+import io
+import pdfplumber
 import pandas as pd
 import streamlit as st
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
 
-# Show the page title and description.
-st.set_page_config(page_title="Movies dataset", page_icon="🎬")
-st.title("🎬 Movies dataset")
-st.write(
-    """
-    This app visualizes data from [The Movie Database (TMDB)](https://www.kaggle.com/datasets/tmdb/tmdb-movie-metadata).
-    It shows which movie genre performed best at the box office over the years. Just 
-    click on the widgets below to explore!
-    """
-)
+st.set_page_config(page_title="PDF to Excel Converter", page_icon="📄")
+st.title("📄 PDF to Excel Converter")
+st.write("Upload a PDF file and convert its text and tables to an Excel file.")
 
+# File upload
+uploaded_file = st.file_uploader("Choose a PDF file", type="pdf")
 
-# Load the data from a CSV. We're caching this so it doesn't reload every time the app
-# reruns (e.g. if the user interacts with the widgets).
-@st.cache_data
-def load_data():
-    df = pd.read_csv("data/movies_genres_summary.csv")
-    return df
-
-
-df = load_data()
-
-# Show a multiselect widget with the genres using `st.multiselect`.
-genres = st.multiselect(
-    "Genres",
-    df.genre.unique(),
-    ["Action", "Adventure", "Biography", "Comedy", "Drama", "Horror"],
-)
-
-# Show a slider widget with the years using `st.slider`.
-years = st.slider("Years", 1986, 2006, (2000, 2016))
-
-# Filter the dataframe based on the widget input and reshape it.
-df_filtered = df[(df["genre"].isin(genres)) & (df["year"].between(years[0], years[1]))]
-df_reshaped = df_filtered.pivot_table(
-    index="year", columns="genre", values="gross", aggfunc="sum", fill_value=0
-)
-df_reshaped = df_reshaped.sort_values(by="year", ascending=False)
-
-
-# Display the data as a table using `st.dataframe`.
-st.dataframe(
-    df_reshaped,
-    use_container_width=True,
-    column_config={"year": st.column_config.TextColumn("Year")},
-)
+if uploaded_file is not None:
+    st.info(f"Processing: {uploaded_file.name}")
+    
+    try:
+        # Extract text and tables from PDF
+        all_data = []
+        page_count = 0
+        
+        with pdfplumber.open(uploaded_file) as pdf:
+            page_count = len(pdf.pages)
+            
+            for page_num, page in enumerate(pdf.pages, 1):
+                # Add page header
+                all_data.append([f"--- PAGE {page_num} ---", ""])
+                all_data.append(["", ""])
+                
+                # Extract text
+                text = page.extract_text()
+                if text:
+                    # Split text into lines and add each line
+                    lines = text.split("\n")
+                    for line in lines:
+                        if line.strip():
+                            all_data.append([line, ""])
+                
+                all_data.append(["", ""])
+                
+                # Extract tables
+                tables = page.extract_tables()
+                if tables:
+                    for table_idx, table in enumerate(tables, 1):
+                        all_data.append([f"[TABLE {table_idx} - PAGE {page_num}]", ""])
+                        for row in table:
+                            all_data.append(row if row else ["", ""])
+                        all_data.append(["", ""])
+        
+        # Create Excel file
+        df = pd.DataFrame(all_data)
+        
+        # Create BytesIO object to store Excel file
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name="Extracted Data", index=False, header=False)
+            
+            # Format the worksheet
+            workbook = writer.book
+            worksheet = writer.sheets["Extracted Data"]
+            
+            # Auto-adjust column widths
+            for column in worksheet.columns:
+                max_length = 0
+                column_letter = column[0].column_letter
+                for cell in column:
+                    try:
+                        if len(str(cell.value)) > max_length:
+                            max_length = len(str(cell.value))
+                    except:
+                        pass
+                adjusted_width = min(max_length + 2, 50)
+                worksheet.column_dimensions[column_letter].width = adjusted_width
+        
+        output.seek(0)
+        
+        # Display success message and download button
+        st.success(f"✅ Successfully extracted data from {page_count} page(s)!")
+        st.download_button(
+            label="📥 Download Excel File",
+            data=output.getvalue(),
+            file_name=uploaded_file.name.replace(".pdf", ".xlsx"),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        
+        # Display preview
+        st.subheader("Preview")
+        preview_df = df.head(20)
+        st.dataframe(preview_df, use_container_width=True)
+        
+        if len(df) > 20:
+            st.info(f"Showing first 20 rows of {len(df)} total rows.")
+    
+    except Exception as e:
+        st.error(f"Error processing PDF: {str(e)}")
 
 # Display the data as an Altair chart using `st.altair_chart`.
 df_chart = pd.melt(
